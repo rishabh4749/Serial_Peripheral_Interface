@@ -1,140 +1,50 @@
-
 `timescale 1ns/1ps
+module SPI_Loopback_tb;
+    parameter CPOL = 0, CPHA = 0;
 
-module SPI_Loopback_tb();
+    reg        clk = 0, rst_n = 0, start = 0;
+    reg  [7:0] m_in = 0, s_in = 0;
+    wire [7:0] m_out, s_out;
+    wire       finish, valid;
+    integer    i, errors = 0, valids = 0;
 
-parameter system_clk_frequency = 50_000_000,
-		  spi_clk_frequency	= 5_000_000,
-		  data_width = 8,
-		  CPOL = 0,
-		  CPHA = 0;
+    always #10 clk = ~clk;
+    always @(posedge clk) if (valid) valids = valids + 1;
 
-reg	clk;
-reg rst_n;
-reg	[data_width-1:0] data_master_in	;
-reg	[data_width-1:0] data_slave_in	;
-reg	start_master;
-wire finish_master;
-wire [data_width-1:0] data_master_out;
-wire [data_width-1:0] data_slave_out;
-wire data_valid_slave;
+    SPI_Loopback #(.CPOL(CPOL), .CPHA(CPHA)) dut (
+        .clk(clk), .rst_n(rst_n), .data_master_in(m_in), .data_slave_in(s_in),
+        .start_master(start), .finish_master(finish),
+        .data_master_out(m_out), .data_slave_out(s_out), .data_valid_slave(valid)
+    );
 
-//Clock Generation
-initial begin
-	clk = 1;
-	forever #10 clk = ~clk;
-end
+    task transfer(input [7:0] m, input [7:0] s);
+        begin
+            @(negedge clk); m_in = m; s_in = s; start = 1;
+            @(negedge clk); start = 0;
+            @(posedge finish);
+            repeat (5) @(negedge clk);
+            if (s_out !== m || m_out !== s) begin
+                errors = errors + 1;
+                $display("FAIL m=%h s_out=%h  s=%h m_out=%h", m, s_out, s, m_out);
+            end
+        end
+    endtask
 
-//Reset Generation
-initial begin
-	rst_n = 1'b0;
-	#22 rst_n = 1'b1;
-end
-
-//Main Block
-initial fork
-	data_master_in_generate;
-	data_slave_in_generate;
-	start_change;
-join
-
-//Generation of data_master_in
-task data_master_in_generate;
-begin
-	data_master_in = 'd0;
-	@(posedge rst_n)
-	data_master_in <= 8'b10100101;
-	@(posedge finish_master)
-	data_master_in <= 8'b10011010;
-end
-endtask
-
-//Generation of data_slave_in
-task data_slave_in_generate;
-begin
-	data_slave_in = 'd0;
-	@(posedge rst_n)
-	data_slave_in <= $random;
-	@(negedge data_valid_slave)
-	#20 $finish;
-end
-endtask
-
-//Generation of the start signal
-task start_change;
-begin
-	start_master = 1'b0;
-	@(posedge rst_n)
-	#20 start_master <= 1'b1;
-	#20 start_master = 1'b0;
-	@(negedge finish_master)
-	#20 start_master = 1'b1;
-	#20 start_master = 1'b0;
-end
-endtask
-
-
-initial begin
-	$dumpfile("SPI_Loopback_tb.vcd");
-	$dumpvars();
-end
-
-//Debug information
-reg data_valid_1; 
-reg data_valid_2;
-
-always @(posedge clk or negedge rst_n) begin
-  if (!rst_n) begin
-    data_valid_1 <= 1'b0;
-    data_valid_2 <= 1'b0;
-  end else begin
-    data_valid_1 <= data_valid_slave;
-    data_valid_2 <= data_valid_1;
-  end
-end
-
-assign data_valid_pos = ~data_valid_2 & data_valid_1;
-
-always @(posedge clk) begin 
-  if (data_valid_pos) begin
-    if (data_slave_out == data_master_in) begin
-      $display("PASS! data_slave_out = %h, data_master_in = %h", 
-               data_slave_out, data_master_in); 
-    end else begin
-      $display("FAIL! data_slave_out = %h, data_master_in = %h", 
-               data_slave_out, data_master_in); 
+    initial begin
+        $dumpfile("SPI_Loopback_tb.vcd");
+        $dumpvars(0, SPI_Loopback_tb);
+        repeat (2) @(negedge clk); rst_n = 1;
+        transfer(8'hA5, 8'h3C);
+        transfer(8'h9A, 8'hC3);
+        transfer(8'h00, 8'hFF);
+        transfer(8'hFF, 8'h00);
+        transfer(8'h01, 8'h80);
+        for (i = 0; i < 200; i = i + 1) transfer($random, $random);
+        if (valids !== 205) errors = errors + 1;
+        $display("CPOL=%0d CPHA=%0d transfers=205 valid_pulses=%0d errors=%0d",
+                 CPOL, CPHA, valids, errors);
+        $finish;
     end
-  end
-end
 
-always @(posedge clk) begin
-	if (data_valid_pos)
-		if (data_master_out == data_slave_in)
-			$display("PASS! data_m_out = %h, data_s_in = %h", data_master_out, data_slave_in);
-		else
-			$display("FAIL! data_m_out = %h, data_s_in = %h", data_master_out, data_slave_in);
-end
-
-//DUT
-SPI_Loopback 
-#(
-	.system_clk_frequency (system_clk_frequency),
-	.spi_clk_frequency (spi_clk_frequency ),
-	.data_width(data_width),
-	.CPOL(CPOL),
-	.CPHA(CPHA)
-)
-
-u_SPI_Loopback(
-	.clk(clk),
-	.rst_n(rst_n),
-	.data_master_in(data_master_in),
-	.data_slave_in (data_slave_in),
-	.start_master (start_master),
-	.finish_master (finish_master),
-	.data_master_out (data_master_out),
-	.data_slave_out (data_slave_out),
-	.data_valid_slave (data_valid_slave)
-);
-
+    initial begin #2_000_000; $display("FAIL: timeout"); $finish; end
 endmodule
